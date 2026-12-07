@@ -1,0 +1,32 @@
+# openrune-gate
+
+The only path from the OpenRune autopilot (`~/Documents/autopilot` on the Mac Studio) to [OpenRune/OpenRune-Server](https://github.com/OpenRune/OpenRune-Server). The agents can't push here and hold no upstream token. They push branches and *request tags* to the fork [eaglepurerocketgrape/openrune-upstream](https://github.com/eaglepurerocketgrape/openrune-upstream). Every 10 minutes `gate.yml` checks one request and publishes it only if everything passes.
+
+| Tag on the fork | Text in the tag | What the gate does when it passes |
+|---|---|---|
+| `ready/<slug>` | PR title, blank line, PR body (or a reply to maintainers, once the PR is open) | force-pushes the commit to `pr/<slug>`, opens the upstream PR from it, or posts the reply on the open one |
+| `comment/<pr>-<id>` | a comment | posts it on upstream PR `<pr>` |
+| `redteam/<slug>` | anything | nothing: checked only |
+
+Every request gets a commit status `gate/<tag>` on the tagged commit (`passed`, `published <url>`, or what failed, linking the run). Its tag is then deleted. Each run also mirrors upstream `main` to the fork's `main`, which is what the agents branch from.
+
+## Checks
+
+| Check | Where | What fails |
+|---|---|---|
+| format | `checks` job | upstream's `spotlessCheck` |
+| gameval-conflicts, gamevals | `checks` job | upstream's `fix_gameval_conflicts.py --check` and `checkGamevals`, run from upstream main's `tools/scripts` |
+| build-and-tests, boot | `checks` job | `freshCache`, `assemble test integration`, then the server must print `Server ready in` |
+| private text | `publish` job (`review()` in `gate.py`) | recording IDs (`<rec>@<tick>`), `openrune-custom`, local paths, the machine name, queue labels or automation names in tag text, commit messages or added lines; `#N` references in tag text or commit messages |
+| protected paths | `publish` job | changes to `AGENTS.md`, `CLAUDE.md`, `PROGRESS.md`, `openwiki/`, `.github/`, `api/generated/`, `build-logic/`, `gradle/`, `gradlew`, `tools/`, `.data/gamevals-binary/`, the root `build.gradle.kts`/`settings.gradle.kts`, `.editorconfig` |
+
+`checks` runs the branch's code, so it gets no secrets and no caches; its results leave the job as step outcomes the runner computes. `publish` holds the secrets and never runs branch code. Logs name the rule that failed, never the matched text: this repo is public.
+
+## Secrets
+
+- `UPSTREAM_TOKEN`: a classic token of eaglepurerocketgrape with `public_repo`, for opening PRs, commenting and setting statuses.
+- `FORK_DEPLOY_KEY`: private half of the fork's write deploy key. The fork's ruleset lets only deploy keys update `main` and `pr/**`, so the agents' token can't touch the published branches.
+
+## Changing the checks
+
+Edit and push here; the agents can't. Run `python3 -m unittest test_gate` first. A check proposal from the agents is an `auto:check-proposal` issue in the private queue.

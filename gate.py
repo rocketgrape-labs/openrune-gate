@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""The OpenRune autopilot's gate: the only thing that writes to OpenRune/OpenRune-Server.
+
+Agents push request tags to the fork; this runs in GitHub Actions (gate.yml) and publishes what passes.
+  pick              first ready/ or redteam/ tag on the fork, as GITHUB_OUTPUT lines tag= and sha=
+  publish           mirror upstream main to the fork, post comment/ tags, publish or reject the picked tag
+  review DIR TAG    print what review() finds in a local clone (for testing)
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+FORK = "eaglepurerocketgrape/openrune-upstream"
+UPSTREAM = "OpenRune/OpenRune-Server"
+FORK_URL = f"https://github.com/{FORK}.git"
+UPSTREAM_URL = f"https://github.com/{UPSTREAM}.git"
+PUSH_URL = f"git@github.com:{FORK}.git"
+
+# Private names that must never reach upstream (osrs-rsps AGENTS.md, recording-ID rule).
+PRIVATE = [
+    (re.compile(r"\b\d{8}T\d{6}-[0-9a-f]{7}\b"), "recording id"),
+    (re.compile(r"openrune-custom", re.I), "private queue repo name"),
+    (re.compile(r"/Users/\w|/home/\w|~/Documents"), "local path"),
+    (re.compile(r"macstudio|Macs-Mac-Studio", re.I), "machine name"),
+    (re.compile(r"\bauto:(todo|claimed|review|changes|gating|approved|merged|blocked|large|digest|redteam|check-proposal|rule-proposal)\b"), "queue label"),
+    (re.compile(r"autopilot-openrune-"), "automation name"),
+]
+# In prose (tag text, commit messages) a bare #N is a private queue number or closes the wrong upstream issue.
+ISSUE_REF = (re.compile(r"(?<!rsprox\.net )(?<![\w/])#\d+\b"), "issue reference #N (link upstream PRs by URL)")
+# Upstream-owned or build-defining files: a change here could weaken the very checks that judge it.
+PROTECTED = re.compile(r"^(AGENTS\.md|CLAUDE\.md|PROGRESS\.md|openwiki/|\.github/|api/generated/|build-logic/|gradle/"
+                       r"|gradlew|tools/|\.data/gamevals-binary/|build\.gradle\.kts$|settings\.gradle\.kts$|\.editorconfig$)")
+
+
+def git(repo, *args, env=None):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True, env=env).stdout
+
+
+def text_fails(where, text, prose):
+    rules = PRIVATE + ([ISSUE_REF] if prose else [])
+    # Only the rule and the place: the log is public, the matched text may be what must stay private.
+    return [f"{what} in {where}" for pat, what in rules if pat.search(text)]
+
+
+def tag_message(repo, tag):
+    kind, msg = git(repo, "for-each-ref", f"refs/tags/{tag}", "--format=%(objecttype)%00%(contents)").split("\0", 1)
+    return msg if kind == "tag" else None
+
+
+def review(repo, tag):
+    """What blocks publishing the tagged commit: private text and protected paths, against upstream main."""
+    msg = tag_message(repo, tag)
+    if msg is None:
+        return ["tag is not annotated (no text)"]
+    sha = git(repo, "rev-parse", f"refs/tags/{tag}^{{commit}}").strip()
+    base = git(repo, "merge-base", sha, "origin/main").strip()
+    added = "\n".join(l[1:] for l in git(repo, "diff", base, sha).splitlines() if l.startswith("+") and not l.startswith("+++"))
+    fails = text_fails("tag text", msg, True) + text_fails("commit messages", git(repo, "log", "--format=%B", f"{base}..{sha}"), True) \
+        + text_fails("added lines", added, False)
+    bad = [p for p in git(repo, "diff", "--name-only", base, sha).splitlines() if PROTECTED.match(p)]
+    if bad:
+        fails.append("protected paths: " + ", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""))
+    if base == sha:
+        fails.append("no commits on top of upstream main")
+    return fails
+
+
+def remote_tags(prefixes):
+    """{tag name: commit sha} on the fork, annotated tags peeled."""
+    out = {}
+    for line in subprocess.run(["git", "ls-remote", "--tags", FORK_URL, *[f"refs/tags/{p}/*" for p in prefixes]],
+                               capture_output=True, text=True, check=True).stdout.splitlines():
+        sha, ref = line.split("\t")
+        name = ref.removeprefix("refs/tags/")
+        if name.endswith("^{}"):
+            out[name[:-3]] = sha
+        else:
+            out.setdefault(name, sha)
+    return out
+
+
+def pick():
+    tags = remote_tags(["ready", "redteam"])
+    if tags:
+        name = sorted(tags, key=lambda t: (not t.startswith("ready/"), t))[0]
+        print(f"tag={name}\nsha={tags[name]}")
+
+
+def gh(*args, body=None):
+    return subprocess.run(["gh", *args], input=body, capture_output=True, text=True, check=True).stdout
+
+
+def status(sha, context, ok, description, url):
+    gh("api", f"repos/{FORK}/statuses/{sha}", "-f", f"state={'success' if ok else 'failure'}", "-f", f"context=gate/{context}",
+       "-f", f"description={description[:140]}", "-f", f"target_url={url}")
+
+
+def publish():
+    run_url, tag, sha = os.environ["RUN_URL"], os.environ.get("TAG", ""), os.environ.get("SHA", "")
+    with tempfile.TemporaryDirectory() as tmp:
+        key = os.path.join(tmp, "key")
+        with open(key, "w") as f:
+            f.write(os.environ["FORK_DEPLOY_KEY"].strip() + "\n")
+        os.chmod(key, 0o600)
+        env = {**os.environ, "GIT_SSH_COMMAND": f"ssh -i {key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"}
+        repo = os.path.join(tmp, "repo")
+        subprocess.run(["git", "clone", "-q", "--filter=blob:none", UPSTREAM_URL, repo], check=True)
+        # The fork's main mirrors upstream so agents' branches (based on it) never carry workflow changes they can't push.
+        git(repo, "push", "-q", "--force", PUSH_URL, "origin/main:refs/heads/main", env=env)
+        git(repo, "fetch", "-q", FORK_URL, "+refs/tags/comment/*:refs/tags/comment/*", "+refs/tags/ready/*:refs/tags/ready/*",
+            "+refs/tags/redteam/*:refs/tags/redteam/*")
+
+        for name in git(repo, "tag", "--list", "comment/*").split():
+            comment(repo, name, run_url)
+            delete_tag(repo, name, env)
+
+        if tag:
+            if git(repo, "rev-parse", f"refs/tags/{tag}^{{commit}}").strip() != sha:
+                print(f"{tag} moved since the checks ran; the next run checks it")
+                return
+            outcomes = json.loads(os.environ.get("CHECKS") or "{}")
+            fails = review(repo, tag) + [f"{k} {v}" for k, v in sorted(outcomes.items()) if v != "success"]
+            if os.environ.get("CHECKS_RESULT") != "success" or not outcomes:
+                fails.append(f"checks job {os.environ.get('CHECKS_RESULT') or 'missing'}")
+            url = run_url
+            if not fails and tag.startswith("ready/"):
+                try:
+                    url = open_or_update(repo, tag, sha, env)
+                except subprocess.CalledProcessError as e:
+                    fails.append(f"publish failed: {(e.stderr or '').strip()[:80]}")
+            status(sha, tag, not fails, "; ".join(fails) or ("passed" if tag.startswith("redteam/") else f"published {url}"), url)
+            delete_tag(repo, tag, env)
+            print(f"{tag} {sha[:9]}: {'; '.join(fails) or 'passed'}")
+
+
+def delete_tag(repo, name, env):
+    # Only if the agent hasn't re-pushed it since the fetch.
+    old = git(repo, "rev-parse", f"refs/tags/{name}").strip()
+    git(repo, "push", "-q", f"--force-with-lease=refs/tags/{name}:{old}", PUSH_URL, f":refs/tags/{name}", env=env)
+
+
+def comment(repo, name, run_url):
+    """comment/<pr>-<anything>: post the tag text on upstream PR <pr>."""
+    sha = git(repo, "rev-parse", f"refs/tags/{name}^{{commit}}").strip()
+    m = re.fullmatch(r"comment/(\d+)-[\w.-]+", name)
+    msg = tag_message(repo, name)
+    fails = ["tag name must be comment/<pr>-<id>"] if not m else ["tag is not annotated (no text)"] if not msg or not msg.strip() else \
+        text_fails("comment", msg, True)
+    url = run_url
+    if not fails:
+        try:
+            url = gh("pr", "comment", m.group(1), "-R", UPSTREAM, "--body-file", "-", body=msg).strip() or run_url
+        except subprocess.CalledProcessError as e:
+            fails.append(f"posting failed: {(e.stderr or '').strip()[:80]}")
+    status(sha, name, not fails, "; ".join(fails) or f"posted {url}", url)
+    print(f"{name}: {'; '.join(fails) or 'posted'}")
+
+
+def open_or_update(repo, tag, sha, env):
+    """Point pr/<slug> at the commit; open the upstream PR from it, or post the tag body as a reply on the open one."""
+    slug = tag.removeprefix("ready/")
+    git(repo, "push", "-q", "--force", PUSH_URL, f"{sha}:refs/heads/pr/{slug}", env=env)
+    title, _, body = tag_message(repo, tag).partition("\n")
+    body = body.strip()
+    head = f"{FORK.split('/')[0]}:pr/{slug}"
+    found = json.loads(gh("pr", "list", "-R", UPSTREAM, "--head", f"pr/{slug}", "--state", "open", "--json", "number,url,headRepositoryOwner"))
+    found = [p for p in found if p["headRepositoryOwner"]["login"] == FORK.split("/")[0]]
+    if not found:
+        return gh("pr", "create", "-R", UPSTREAM, "--base", "main", "--head", head, "--title", title.strip(), "--body-file", "-", body=body).strip()
+    if body:
+        gh("pr", "comment", str(found[0]["number"]), "-R", UPSTREAM, "--body-file", "-", body=body)
+    return found[0]["url"]
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "pick":
+        pick()
+    elif cmd == "publish":
+        publish()
+    elif cmd == "review" and len(sys.argv) == 4:
+        fails = review(sys.argv[2], sys.argv[3])
+        print("\n".join(fails) or "passed")
+        sys.exit(1 if fails else 0)
+    else:
+        sys.exit(__doc__)

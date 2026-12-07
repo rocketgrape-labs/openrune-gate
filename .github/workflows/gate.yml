@@ -1,0 +1,133 @@
+name: gate
+
+# Every 10 minutes: check the fork's oldest ready/ or redteam/ tag, then publish what passed (gate.py).
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate
+  cancel-in-progress: false
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - id: pick
+        run: python3 gate.py pick >> "$GITHUB_OUTPUT"
+
+  # Runs the branch's own code: no secrets here, and no caches (a build could plant files in them for later runs).
+  # Each check's outcome leaves the job through outputs the runner computes, never through files the code could touch.
+  checks:
+    needs: pick
+    if: needs.pick.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      format: ${{ steps.format.outcome }}
+      gameval-conflicts: ${{ steps.conflicts.outcome }}
+      gamevals: ${{ steps.gamevals.outcome }}
+      build-and-tests: ${{ steps.build.outcome }}
+      boot: ${{ steps.boot.outcome }}
+    env:
+      TAG: ${{ needs.pick.outputs.tag }}
+      SHA: ${{ needs.pick.outputs.sha }}
+    steps:
+      - name: Check out the tagged commit, with upstream main as origin
+        run: |
+          git clone -q https://github.com/OpenRune/OpenRune-Server src
+          git -C src fetch -q https://github.com/eaglepurerocketgrape/openrune-upstream "+refs/tags/$TAG:refs/tags/$TAG"
+          git -C src checkout -q --detach "$SHA"
+          # Upstream's own check scripts, never the branch's.
+          mkdir up && git -C src archive origin/main tools/scripts | tar -x -C up
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
+
+      - name: format
+        id: format
+        continue-on-error: true
+        working-directory: src
+        run: ./gradlew spotlessCheck --continue
+
+      - name: gameval snapshot
+        id: snapshot
+        continue-on-error: true
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: OpenRune/OpenRune-Server
+        run: python3 ../up/tools/scripts/download_gameval_snapshot.py "$RUNNER_TEMP/osrs-gamevals"
+
+      - name: gameval conflicts
+        id: conflicts
+        continue-on-error: true
+        working-directory: src
+        run: python3 ../up/tools/scripts/fix_gameval_conflicts.py --check --max-ids "$RUNNER_TEMP/osrs-gamevals/max-ids.toml"
+
+      - name: gamevals
+        id: gamevals
+        continue-on-error: true
+        working-directory: src
+        run: ./gradlew :or-cache:checkGamevals -PfailOnMissing "-PbaseGamevalsDir=$RUNNER_TEMP/osrs-gamevals" --console=plain
+
+      - name: build and tests
+        id: build
+        continue-on-error: true
+        working-directory: src
+        run: |
+          ./gradlew :or-cache:freshCache :or-cache:mergePluginGamevals
+          [ -f game.yml ] || cp game.example.yml game.yml
+          ./gradlew generateRsa
+          ./gradlew assemble test integration
+
+      - name: boot
+        id: boot
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        working-directory: src
+        run: |
+          ./gradlew run -q > boot.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 300); do
+            grep -q "Server ready in" boot.log && break
+            kill -0 "$SERVER_PID" 2>/dev/null || break
+            sleep 1
+          done
+          grep -o "Server ready in [0-9.]*s" boot.log || { echo "Server did not reach ready state"; tail -40 boot.log; exit 1; }
+
+  # Has the secrets; never runs code from the fork. Also mirrors upstream main to the fork and posts comment/ tags.
+  publish:
+    needs: [pick, checks]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 gate.py publish
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN }}
+          FORK_DEPLOY_KEY: ${{ secrets.FORK_DEPLOY_KEY }}
+          TAG: ${{ needs.pick.outputs.tag }}
+          SHA: ${{ needs.pick.outputs.sha }}
+          CHECKS: ${{ toJSON(needs.checks.outputs) }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
