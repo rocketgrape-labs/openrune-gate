@@ -5,6 +5,7 @@ Agents push request tags to the fork; this runs in GitHub Actions (gate.yml) and
   pick              first ready/ or redteam/ tag on the fork, as GITHUB_OUTPUT lines tag= and sha=
   publish           mirror upstream main to the fork, post comment/ tags, publish or reject the picked tag
   review DIR TAG    print what review() finds in a local clone (for testing)
+  failed-tests DIR  JSON list of the tests gradle recorded as failed under DIR
 """
 import json
 import os
@@ -90,7 +91,42 @@ def pick():
 
 
 def gh(*args, body=None):
-    return subprocess.run(["gh", *args], input=body, capture_output=True, text=True, check=True).stdout
+    r = subprocess.run(["gh", *args], input=body, capture_output=True, text=True)
+    if r.returncode:
+        print(f"gh {args[0]} {args[1]} failed: {r.stderr.strip()[:300]}")
+        r.check_returncode()
+    return r.stdout
+
+
+def failed_tests(root):
+    """Test ids with a <failure> or <error> in the JUnit XML gradle wrote under root."""
+    import glob
+    import xml.etree.ElementTree as ET
+    out = set()
+    for f in glob.glob(os.path.join(root, "**/build/test-results/**/*.xml"), recursive=True):
+        for case in ET.parse(f).iter("testcase"):
+            if case.find("failure") is not None or case.find("error") is not None:
+                out.add(f"{case.get('classname')}.{case.get('name')}")
+    return sorted(out)
+
+
+def check_fails(outcomes, baseline):
+    """Failed checks from the checks job's step outcomes. Tests fail only on failures that upstream main
+    (baseline: its failed test ids, or None when the baseline job didn't finish) doesn't have too."""
+    outcomes = dict(outcomes)
+    failed = json.loads(outcomes.pop("failed-tests", "") or "[]")
+    tests = outcomes.pop("tests", "skipped")
+    fails = [f"{k} {v}" for k, v in sorted(outcomes.items()) if v != "success"]
+    if tests == "skipped" and outcomes.get("assemble") == "success":
+        fails.append("tests skipped")
+    elif tests not in ("success", "skipped"):
+        if not failed:
+            fails.append("tests failure (no test results)")
+        elif baseline is None:
+            fails.append("tests failure; no baseline to compare with")
+        elif new := sorted(set(failed) - set(baseline)):
+            fails.append("new failing tests: " + ", ".join(new[:3]) + (f" (+{len(new) - 3})" if len(new) > 3 else ""))
+    return fails
 
 
 def status(sha, context, ok, description, url):
@@ -122,7 +158,8 @@ def publish():
                 print(f"{tag} moved since the checks ran; the next run checks it")
                 return
             outcomes = json.loads(os.environ.get("CHECKS") or "{}")
-            fails = review(repo, tag) + [f"{k} {v}" for k, v in sorted(outcomes.items()) if v != "success"]
+            base = json.loads(os.environ.get("BASELINE_FAILED") or "null") if os.environ.get("BASELINE_RESULT") == "success" else None
+            fails = review(repo, tag) + check_fails(outcomes, base)
             if os.environ.get("CHECKS_RESULT") != "success" or not outcomes:
                 fails.append(f"checks job {os.environ.get('CHECKS_RESULT') or 'missing'}")
             url = run_url
@@ -185,5 +222,7 @@ if __name__ == "__main__":
         fails = review(sys.argv[2], sys.argv[3])
         print("\n".join(fails) or "passed")
         sys.exit(1 if fails else 0)
+    elif cmd == "failed-tests" and len(sys.argv) == 3:
+        print(json.dumps(failed_tests(sys.argv[2])))
     else:
         sys.exit(__doc__)

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gate import review
+from gate import check_fails, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -64,6 +64,26 @@ class Review(unittest.TestCase):
         self.assertEqual(review(self.repo, "ready/light"), ["tag is not annotated (no text)"])
         self.assertEqual(self.tag("Nothing", "ready/empty"), ["no commits on top of upstream main"])
 
+
+class CheckFails(unittest.TestCase):
+    OK = {"format": "success", "gameval-conflicts": "success", "gamevals": "success", "assemble": "success", "boot": "success"}
+
+    def test_baseline_failures_are_ignored_new_ones_are_not(self):
+        base = ["a.T.one"]
+        self.assertEqual(check_fails({**self.OK, "tests": "failure", "failed-tests": '["a.T.one"]'}, base), [])
+        self.assertEqual(check_fails({**self.OK, "tests": "failure", "failed-tests": '["a.T.one", "b.T.two"]'}, base),
+                         ["new failing tests: b.T.two"])
+
+    def test_failed_tests_without_results_or_baseline_fail(self):
+        self.assertEqual(check_fails({**self.OK, "tests": "failure", "failed-tests": "[]"}, []), ["tests failure (no test results)"])
+        self.assertEqual(check_fails({**self.OK, "tests": "failure", "failed-tests": '["a.T.one"]'}, None),
+                         ["tests failure; no baseline to compare with"])
+
+    def test_other_checks_and_skipped_tests(self):
+        self.assertEqual(check_fails({**self.OK, "assemble": "failure", "boot": "skipped", "tests": "skipped"}, []),
+                         ["assemble failure", "boot skipped"])
+        self.assertEqual(check_fails({**self.OK, "tests": "skipped"}, []), ["tests skipped"])
+        self.assertEqual(check_fails({**self.OK, "tests": "success", "failed-tests": "[]"}, None), [])
 
 if __name__ == "__main__":
     unittest.main()

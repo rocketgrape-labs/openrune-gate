@@ -16,7 +16,8 @@ Every request gets a commit status `gate/<tag>` on the tagged commit (`passed`, 
 |---|---|---|
 | format | `checks` job | upstream's `spotlessCheck` |
 | gameval-conflicts, gamevals | `checks` job | upstream's `fix_gameval_conflicts.py --check` and `checkGamevals`, run from upstream main's `tools/scripts` |
-| build-and-tests, boot | `checks` job | `freshCache`, `assemble test integration`, then the server must print `Server ready in` |
+| assemble, boot | `checks` job | `freshCache` + `assemble`; then the server must print `Server ready in` |
+| tests | `checks` + `baseline` jobs | a test in `test integration` that fails on the branch but not at the merge-base with upstream main (upstream's own red tests are ignored; `check_fails()` in `gate.py`) |
 | private text | `publish` job (`review()` in `gate.py`) | recording IDs (`<rec>@<tick>`), `openrune-custom`, local paths, the machine name, queue labels or automation names in tag text, commit messages or added lines; `#N` references in tag text or commit messages |
 | protected paths | `publish` job | changes to `AGENTS.md`, `CLAUDE.md`, `PROGRESS.md`, `openwiki/`, `.github/`, `api/generated/`, `build-logic/`, `gradle/`, `gradlew`, `tools/`, `.data/gamevals-binary/`, the root `build.gradle.kts`/`settings.gradle.kts`, `.editorconfig` |
 

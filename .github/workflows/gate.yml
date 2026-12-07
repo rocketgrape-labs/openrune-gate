@@ -26,6 +26,45 @@ jobs:
       - id: pick
         run: python3 gate.py pick >> "$GITHUB_OUTPUT"
 
+  # Upstream main fails some tests on its own; this records which, at the tagged commit's merge-base.
+  # Upstream's code only, so its result can be trusted by publish.
+  baseline:
+    needs: pick
+    if: needs.pick.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      failed: ${{ steps.tests.outputs.failed }}
+    env:
+      TAG: ${{ needs.pick.outputs.tag }}
+      SHA: ${{ needs.pick.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          path: gate
+      - name: Check out upstream main where the tagged commit branches off
+        run: |
+          git clone -q https://github.com/OpenRune/OpenRune-Server src
+          git -C src fetch -q https://github.com/eaglepurerocketgrape/openrune-upstream "+refs/tags/$TAG:refs/tags/$TAG"
+          git -C src checkout -q --detach "$(git -C src merge-base "$SHA" origin/main)"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
+      - name: tests
+        id: tests
+        working-directory: src
+        run: |
+          ./gradlew :or-cache:freshCache :or-cache:mergePluginGamevals
+          [ -f game.yml ] || cp game.example.yml game.yml
+          ./gradlew generateRsa
+          ./gradlew assemble test integration --continue || true
+          echo "failed=$(python3 ../gate/gate.py failed-tests .)" >> "$GITHUB_OUTPUT"
+
   # Runs the branch's own code: no secrets here, and no caches (a build could plant files in them for later runs).
   # Each check's outcome leaves the job through outputs the runner computes, never through files the code could touch.
   checks:
@@ -37,12 +76,18 @@ jobs:
       format: ${{ steps.format.outcome }}
       gameval-conflicts: ${{ steps.conflicts.outcome }}
       gamevals: ${{ steps.gamevals.outcome }}
-      build-and-tests: ${{ steps.build.outcome }}
+      assemble: ${{ steps.assemble.outcome }}
+      tests: ${{ steps.tests.outcome }}
+      failed-tests: ${{ steps.tests.outputs.failed }}
       boot: ${{ steps.boot.outcome }}
     env:
       TAG: ${{ needs.pick.outputs.tag }}
       SHA: ${{ needs.pick.outputs.sha }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          path: gate
       - name: Check out the tagged commit, with upstream main as origin
         run: |
           git clone -q https://github.com/OpenRune/OpenRune-Server src
@@ -87,19 +132,30 @@ jobs:
         working-directory: src
         run: ./gradlew :or-cache:checkGamevals -PfailOnMissing "-PbaseGamevalsDir=$RUNNER_TEMP/osrs-gamevals" --console=plain
 
-      - name: build and tests
-        id: build
+      - name: assemble
+        id: assemble
         continue-on-error: true
         working-directory: src
         run: |
           ./gradlew :or-cache:freshCache :or-cache:mergePluginGamevals
           [ -f game.yml ] || cp game.example.yml game.yml
           ./gradlew generateRsa
-          ./gradlew assemble test integration
+          ./gradlew assemble
+
+      - name: tests
+        id: tests
+        if: steps.assemble.outcome == 'success'
+        continue-on-error: true
+        working-directory: src
+        run: |
+          code=0
+          ./gradlew test integration --continue || code=$?
+          echo "failed=$(python3 ../gate/gate.py failed-tests .)" >> "$GITHUB_OUTPUT"
+          exit $code
 
       - name: boot
         id: boot
-        if: steps.build.outcome == 'success'
+        if: steps.assemble.outcome == 'success'
         continue-on-error: true
         working-directory: src
         run: |
@@ -115,7 +171,7 @@ jobs:
 
   # Has the secrets; never runs code from the fork. Also mirrors upstream main to the fork and posts comment/ tags.
   publish:
-    needs: [pick, checks]
+    needs: [pick, baseline, checks]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -130,4 +186,6 @@ jobs:
           SHA: ${{ needs.pick.outputs.sha }}
           CHECKS: ${{ toJSON(needs.checks.outputs) }}
           CHECKS_RESULT: ${{ needs.checks.result }}
+          BASELINE_FAILED: ${{ needs.baseline.outputs.failed }}
+          BASELINE_RESULT: ${{ needs.baseline.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
