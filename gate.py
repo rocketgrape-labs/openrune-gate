@@ -159,8 +159,18 @@ def publish():
                 return
             outcomes = json.loads(os.environ.get("CHECKS") or "{}")
             base = json.loads(os.environ.get("BASELINE_FAILED") or "null") if os.environ.get("BASELINE_RESULT") == "success" else None
-            fails = review(repo, tag) + check_fails(outcomes, base)
-            if os.environ.get("CHECKS_RESULT") != "success" or not outcomes:
+            fails = review(repo, tag)
+            # No outcomes: the checks job died (runner lost, 60 min timeout). Retry once; the marker has its own
+            # context so the reviewer and precheck, which read gate/<tag> only, keep waiting.
+            retried = any(s["context"] == f"gate/retry/{tag}" for s in json.loads(gh("api", f"repos/{FORK}/commits/{sha}/statuses")))
+            if not outcomes and not fails and not retried:
+                status(sha, f"retry/{tag}", False, "checks did not finish; retrying once", run_url)
+                print(f"{tag} {sha[:9]}: checks did not finish; left for one retry")
+                return
+            fails += check_fails(outcomes, base)
+            if not outcomes:
+                fails.append("checks did not finish" + (" twice (runner lost or 60 min timeout: memory or a hanging test?)" if retried else ""))
+            elif os.environ.get("CHECKS_RESULT") != "success":
                 fails.append(f"checks job {os.environ.get('CHECKS_RESULT') or 'missing'}")
             url = run_url
             if not fails and tag.startswith("ready/"):

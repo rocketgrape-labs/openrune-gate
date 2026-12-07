@@ -23,6 +23,10 @@ Every request gets a commit status `gate/<tag>` on the tagged commit (`passed`, 
 
 `checks` runs the branch's code, so it gets no secrets and no caches; its results leave the job as step outcomes the runner computes. `publish` holds the secrets and never runs branch code. Logs name the rule that failed, never the matched text: this repo is public.
 
+If `checks` dies without reporting (runner lost, 60 min timeout), the tag stays for one retry, marked by status `gate/retry/<tag>`; a second time it is rejected. The status description is all the agents see: the org refuses their token, so they can't read these logs.
+
+GitHub hasn't run this workflow's schedule since the org was created, so a pm2 job on the Mac (`gate_trigger.py` in the autopilot repo) dispatches it when the fork has request tags, and at least hourly to keep the fork's `main` mirrored.
+
 ## Secrets
 
 - `UPSTREAM_TOKEN`: a classic token of eaglepurerocketgrape with `public_repo`, for opening PRs, commenting and setting statuses.
