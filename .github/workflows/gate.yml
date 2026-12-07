@@ -117,8 +117,8 @@ jobs:
         working-directory: src
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: OpenRune/OpenRune-Server
-        run: python3 ../up/tools/scripts/download_gameval_snapshot.py "$RUNNER_TEMP/osrs-gamevals"
+        # The script downloads the snapshot release from $GITHUB_REPOSITORY; Actions ignores env: overrides of GITHUB_*.
+        run: GITHUB_REPOSITORY=OpenRune/OpenRune-Server python3 ../up/tools/scripts/download_gameval_snapshot.py "$RUNNER_TEMP/osrs-gamevals"
 
       - name: gameval conflicts
         id: conflicts
