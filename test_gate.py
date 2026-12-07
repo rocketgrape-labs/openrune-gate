@@ -64,6 +64,22 @@ class Review(unittest.TestCase):
         self.assertEqual(review(self.repo, "ready/light"), ["tag is not annotated (no text)"])
         self.assertEqual(self.tag("Nothing", "ready/empty"), ["no commits on top of upstream main"])
 
+    def test_upstream_kotlin_rules_on_added_lines(self):
+        self.commit("content/b.kt", 'val s = "seq.human_stage_$stage"\nrunClientScript(1508)\n// see https://oldschool.runescape.wiki/w/Herb\n', "Fix")
+        self.assertEqual(self.tag("Fix"), ["gameval symbol built from a template (list every full symbol) in added Kotlin",
+                                           "runClientScript with a numeric id (use a clientscript gameval) in added Kotlin",
+                                           "URL in a code comment (sources go in the commit and PR text) in added Kotlin"])
+
+    def test_kotlin_rules_allow_full_symbols_and_program_urls(self):
+        self.commit("content/b.kt", 'val s = "seq.human_stage_1"\nrunClientScript(clientscript.bankmain_init)\n'
+                    'val u = "https://example.org"\nplayer.mes("Stage $stage")\n', "Fix")
+        self.commit("docs/notes.md", "// see https://oldschool.runescape.wiki\n", "Docs may cite")
+        self.assertEqual(self.tag("Fix"), [])
+
+    def test_merged_gamevals_files_are_protected(self):
+        self.commit(".data/gamevals/varbit.rscm", "x=1\n", "Fix")
+        self.assertEqual(self.tag("Fix"), ["protected paths: .data/gamevals/varbit.rscm"])
+
 
 class CheckFails(unittest.TestCase):
     OK = {"format": "success", "gameval-conflicts": "success", "gamevals": "success", "assemble": "success", "boot": "success"}

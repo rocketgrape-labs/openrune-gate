@@ -33,7 +33,16 @@ PRIVATE = [
 ISSUE_REF = (re.compile(r"(?<!rsprox\.net )(?<![\w/])#\d+\b"), "issue reference #N (link upstream PRs by URL)")
 # Upstream-owned or build-defining files: a change here could weaken the very checks that judge it.
 PROTECTED = re.compile(r"^(AGENTS\.md|CLAUDE\.md|PROGRESS\.md|openwiki/|\.github/|api/generated/|build-logic/|gradle/"
-                       r"|gradlew|tools/|\.data/gamevals-binary/|build\.gradle\.kts$|settings\.gradle\.kts$|\.editorconfig$)")
+                       r"|gradlew|tools/|\.data/gamevals-binary/|\.data/gamevals/|build\.gradle\.kts$|settings\.gradle\.kts$|\.editorconfig$)")
+# Upstream AGENTS.md rules a pattern can decide, on added Kotlin lines only (old code never blocks a change).
+GAMEVAL_TABLES = ("obj|npc|loc|seq|spotanim|component|interface|inv|enum|struct|param|dbrow|dbtable|varbit|varp|varcon|varn"
+                  "|varobj|clientscript|synth|jingle|midi|stat|mesanim|category|headbar|hitmark|area|bas|controller|currency"
+                  "|font|models|projanim|queue|stalk|timer|walktrigger")
+KOTLIN = [
+    (re.compile(rf'"(?:{GAMEVAL_TABLES})\.[^"\n]*\$'), "gameval symbol built from a template (list every full symbol)"),
+    (re.compile(r"\brunClientScript\(\s*\d"), "runClientScript with a numeric id (use a clientscript gameval)"),
+    (re.compile(r"^\s*(//|/\*|\*).*https?://", re.M), "URL in a code comment (sources go in the commit and PR text)"),
+]
 
 
 def git(repo, *args, env=None):
@@ -59,8 +68,9 @@ def review(repo, tag):
     sha = git(repo, "rev-parse", f"refs/tags/{tag}^{{commit}}").strip()
     base = git(repo, "merge-base", sha, "origin/main").strip()
     added = "\n".join(l[1:] for l in git(repo, "diff", base, sha).splitlines() if l.startswith("+") and not l.startswith("+++"))
+    added_kt = "\n".join(l[1:] for l in git(repo, "diff", base, sha, "--", "*.kt").splitlines() if l.startswith("+") and not l.startswith("+++"))
     fails = text_fails("tag text", msg, True) + text_fails("commit messages", git(repo, "log", "--format=%B", f"{base}..{sha}"), True) \
-        + text_fails("added lines", added, False)
+        + text_fails("added lines", added, False) + [f"{what} in added Kotlin" for pat, what in KOTLIN if pat.search(added_kt)]
     bad = [p for p in git(repo, "diff", "--name-only", base, sha).splitlines() if PROTECTED.match(p)]
     if bad:
         fails.append("protected paths: " + ", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""))

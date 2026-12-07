@@ -19,7 +19,8 @@ Every request gets a commit status `gate/<tag>` on the tagged commit (`passed`, 
 | assemble, boot | `checks` job | `freshCache` + `assemble`; then the server must print `Server ready in` |
 | tests | `checks` + `baseline` jobs | a test in `test integration` that fails on the branch but not at the merge-base with upstream main (upstream's own red tests are ignored; `check_fails()` in `gate.py`) |
 | private text | `publish` job (`review()` in `gate.py`) | recording IDs (`<rec>@<tick>`), `openrune-custom`, local paths, the machine name, queue labels or automation names in tag text, commit messages or added lines; `#N` references in tag text or commit messages |
-| protected paths | `publish` job | changes to `AGENTS.md`, `CLAUDE.md`, `PROGRESS.md`, `openwiki/`, `.github/`, `api/generated/`, `build-logic/`, `gradle/`, `gradlew`, `tools/`, `.data/gamevals-binary/`, the root `build.gradle.kts`/`settings.gradle.kts`, `.editorconfig` |
+| upstream Kotlin rules | `publish` job (`KOTLIN` in `gate.py`) | on added `.kt` lines only: a gameval symbol built from a string template (`"seq.x_$n"`), `runClientScript(<number>)`, a URL in a code comment (upstream AGENTS.md "Gamevals" and source rules) |
+| protected paths | `publish` job | changes to `AGENTS.md`, `CLAUDE.md`, `PROGRESS.md`, `openwiki/`, `.github/`, `api/generated/`, `build-logic/`, `gradle/`, `gradlew`, `tools/`, `.data/gamevals-binary/`, `.data/gamevals/` (custom symbols go in the module's `gamevals.toml`), the root `build.gradle.kts`/`settings.gradle.kts`, `.editorconfig` |
 
 `checks` runs the branch's code, so it gets no secrets and no caches; its results leave the job as step outcomes the runner computes. `publish` holds the secrets and never runs branch code. Logs name the rule that failed, never the matched text: this repo is public.
 
