@@ -80,6 +80,19 @@ class Review(unittest.TestCase):
         self.commit(".data/gamevals/varbit.rscm", "x=1\n", "Fix")
         self.assertEqual(self.tag("Fix"), ["protected paths: .data/gamevals/varbit.rscm"])
 
+    def test_comment_urls_trailing_and_in_block_comments(self):
+        for i, code in enumerate(['val x = 1 // https://oldschool.runescape.wiki/w/Herb\n',
+                                  '/*\n see\n https://oldschool.runescape.wiki/w/Herb\n*/\nval x = 1\n',
+                                  '/** Marks of grace.\n * https://oldschool.runescape.wiki/w/Mark\n */\nval x = 1\n']):
+            self.commit(f"content/c{i}.kt", code, "Fix")
+            self.assertEqual(self.tag("Fix", f"ready/c{i}"), ["URL in a code comment (sources go in the commit and PR text) in added Kotlin"], code)
+
+    def test_comment_url_rule_skips_strings_and_old_lines(self):
+        self.commit("content/a.kt", "// https://old.example/kept\nfun a() = 1\n", "Base with a legacy comment URL")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/a.kt", '// https://old.example/kept\nfun a() = 1\nval u = "see https://a.org and https://b.org" // why: menu order\n', "Fix")
+        self.assertEqual(self.tag("Fix"), [])
+
 
 class CheckFails(unittest.TestCase):
     OK = {"format": "success", "gameval-conflicts": "success", "gamevals": "success", "assemble": "success", "boot": "success"}

@@ -41,8 +41,22 @@ GAMEVAL_TABLES = ("obj|npc|loc|seq|spotanim|component|interface|inv|enum|struct|
 KOTLIN = [
     (re.compile(rf'"(?:{GAMEVAL_TABLES})\.[^"\n]*\$'), "gameval symbol built from a template (list every full symbol)"),
     (re.compile(r"\brunClientScript\(\s*\d"), "runClientScript with a numeric id (use a clientscript gameval)"),
-    (re.compile(r"^\s*(//|/\*|\*).*https?://", re.M), "URL in a code comment (sources go in the commit and PR text)"),
 ]
+# Strings first so a URL inside "…" is never read as a comment; then line and block comments.
+KOTLIN_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?(?:\*/|$)')
+COMMENT_URL = "URL in a code comment (sources go in the commit and PR text)"
+
+
+def comment_url_lines(text):
+    """1-based lines of a Kotlin file where a comment (trailing, block or KDoc) holds a URL."""
+    return {text.count("\n", 0, m.start() + u.start()) + 1
+            for m in KOTLIN_TOKENS.finditer(text) if m.group().startswith("/")
+            for u in re.finditer(r"https?://", m.group())}
+
+
+def added_line_numbers(repo, base, sha, path):
+    return {n for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", git(repo, "diff", "-U0", base, sha, "--", path), re.M)
+            for n in range(int(m[1]), int(m[1]) + int(m[2] or 1))}
 
 
 def git(repo, *args, env=None):
@@ -71,6 +85,9 @@ def review(repo, tag):
     added_kt = "\n".join(l[1:] for l in git(repo, "diff", base, sha, "--", "*.kt").splitlines() if l.startswith("+") and not l.startswith("+++"))
     fails = text_fails("tag text", msg, True) + text_fails("commit messages", git(repo, "log", "--format=%B", f"{base}..{sha}"), True) \
         + text_fails("added lines", added, False) + [f"{what} in added Kotlin" for pat, what in KOTLIN if pat.search(added_kt)]
+    if any(comment_url_lines(git(repo, "show", f"{sha}:{p}")) & added_line_numbers(repo, base, sha, p)
+           for p in git(repo, "diff", "--name-only", "--diff-filter=AM", base, sha, "--", "*.kt").splitlines()):
+        fails.append(f"{COMMENT_URL} in added Kotlin")
     bad = [p for p in git(repo, "diff", "--name-only", base, sha).splitlines() if PROTECTED.match(p)]
     if bad:
         fails.append("protected paths: " + ", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""))
