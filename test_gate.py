@@ -93,6 +93,16 @@ class Review(unittest.TestCase):
         self.commit("content/a.kt", '// https://old.example/kept\nfun a() = 1\nval u = "see https://a.org and https://b.org" // why: menu order\n', "Fix")
         self.assertEqual(self.tag("Fix"), [])
 
+    def test_images_only_from_fork_media_releases(self):
+        self.commit("content/b.kt", "fun b() = 2\n", "Fix")
+        ok = "![guam](https://github.com/eaglepurerocketgrape/openrune-upstream/releases/download/media-herb-cleaning/guam-20261207T203154Z.png)"
+        self.assertEqual(self.tag(f"Fix\n\n{ok}", "ready/ok"), [])
+        for i, bad in enumerate(["![g](https://raw.githubusercontent.com/eaglepurerocketgrape/openrune-upstream/media/g.png)",
+                                 '<img width="300" src="https://i.imgur.com/x.png">',
+                                 "![g](https://github.com/someone/repo/releases/download/media-x/g.png)"]):
+            self.assertEqual(self.tag(f"Fix\n\n{ok}\n{bad}", f"ready/bad{i}"),
+                             ["image not uploaded with media-upload (fork release media-*) in tag text"], bad)
+
 
 class CheckFails(unittest.TestCase):
     OK = {"format": "success", "gameval-conflicts": "success", "gamevals": "success", "assemble": "success", "boot": "success"}

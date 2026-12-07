@@ -42,9 +42,33 @@ KOTLIN = [
     (re.compile(rf'"(?:{GAMEVAL_TABLES})\.[^"\n]*\$'), "gameval symbol built from a template (list every full symbol)"),
     (re.compile(r"\brunClientScript\(\s*\d"), "runClientScript with a numeric id (use a clientscript gameval)"),
 ]
+SYMBOL_ALIAS = re.compile(r"\bva[lr]\s+(\w+)\s*(?::\s*String\??\s*)?=\s*[^\n]*(?:\binternalName|getReverseMapping\([^)\n]*\))\s*$", re.M)
+UNPREFIXED_COMPARE = "internalName compared with an unprefixed symbol (always obj./npc./...; use isType)"
+
+
+def unprefixed_symbol_compare(kotlin):
+    """internalName / getReverseMapping values, or vals holding them, compared via ==, != or startsWith with a literal
+    lacking a table prefix: names are always `obj.x`, so this never matches.
+
+    >>> unprefixed_symbol_compare('val name = type.internalName\\nreturn name.startsWith("raw_")')
+    True
+    >>> unprefixed_symbol_compare('fun isRunePouch(internalName: String) = internalName.startsWith("rune_pouch")')
+    True
+    >>> unprefixed_symbol_compare('val n = RSCM.getReverseMapping(RSCMType.OBJ, id)\\nif (n == "nzone_black_mask") x()')
+    True
+    >>> unprefixed_symbol_compare('val name = type.internalName\\nname.endsWith("_i") || name == "obj.coins"')
+    False
+    """
+    subjects = [r"\binternalName", r"getReverseMapping\([^)\n]*\)"] + [rf"\b{re.escape(n)}" for n in SYMBOL_ALIAS.findall(kotlin)]
+    return bool(re.search(rf'(?:{"|".join(subjects)})\s*(?:[!=]=|\.startsWith\()\s*"(?!(?:{GAMEVAL_TABLES})\.)', kotlin))
+
+
 # Strings first so a URL inside "…" is never read as a comment; then line and block comments.
 KOTLIN_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*[\s\S]*?(?:\*/|$)')
 COMMENT_URL = "URL in a code comment (sources go in the commit and PR text)"
+IMAGE_URL = re.compile(r'!\[[^\]]*\]\(\s*<?([^)\s>]+)|<img\b[^>]*?\bsrc\s*=\s*["\']?([^"\'\s>]+)', re.I)
+# Release assets outlive branches (a branch-based image link 404s once the branch is deleted); media-* tags are protected.
+MEDIA_URL = re.compile(rf"https://github\.com/{re.escape(FORK)}/releases/download/media-[a-z0-9-]+/[a-z0-9-]+-\d{{8}}T\d{{6}}Z\.png")
 
 
 def comment_url_lines(text):
@@ -66,7 +90,10 @@ def git(repo, *args, env=None):
 def text_fails(where, text, prose):
     rules = PRIVATE + ([ISSUE_REF] if prose else [])
     # Only the rule and the place: the log is public, the matched text may be what must stay private.
-    return [f"{what} in {where}" for pat, what in rules if pat.search(text)]
+    fails = [f"{what} in {where}" for pat, what in rules if pat.search(text)]
+    if prose and any(not MEDIA_URL.fullmatch(a or b) for a, b in IMAGE_URL.findall(text)):
+        fails.append(f"image not uploaded with media-upload (fork release media-*) in {where}")
+    return fails
 
 
 def tag_message(repo, tag):
@@ -88,6 +115,8 @@ def review(repo, tag):
     if any(comment_url_lines(git(repo, "show", f"{sha}:{p}")) & added_line_numbers(repo, base, sha, p)
            for p in git(repo, "diff", "--name-only", "--diff-filter=AM", base, sha, "--", "*.kt").splitlines()):
         fails.append(f"{COMMENT_URL} in added Kotlin")
+    if unprefixed_symbol_compare(added_kt):
+        fails.append(f"{UNPREFIXED_COMPARE} in added Kotlin")
     bad = [p for p in git(repo, "diff", "--name-only", base, sha).splitlines() if PROTECTED.match(p)]
     if bad:
         fails.append("protected paths: " + ", ".join(bad[:5]) + (" …" if len(bad) > 5 else ""))
