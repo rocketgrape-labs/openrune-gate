@@ -3,7 +3,7 @@ name: gate
 # Every 10 minutes: check the fork's oldest ready/ or redteam/ tag, then publish what passed (gate.py).
 on:
   schedule:
-    - cron: "3-59/10 * * * *"  # off :00, GitHub's busiest minute
+    - cron: "3,13,23,33,43,53 * * * *"  # off :00, GitHub's busiest minute
   workflow_dispatch:
 
 permissions:
