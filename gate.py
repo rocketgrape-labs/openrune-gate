@@ -31,6 +31,8 @@ PRIVATE = [
 ]
 # In prose (tag text, commit messages) a bare #N is a private queue number or closes the wrong upstream issue.
 ISSUE_REF = (re.compile(r"(?<!rsprox\.net )(?<![\w/])#\d+\b"), "issue reference #N (link upstream PRs by URL)")
+# Autopilot run ids also name private test records; media-upload's own asset names carry the same timestamp form.
+RUN_ID = re.compile(r"\b\d{8}T\d{6}Z\b")
 # Upstream-owned or build-defining files: a change here could weaken the very checks that judge it.
 PROTECTED = re.compile(r"^(AGENTS\.md|CLAUDE\.md|PROGRESS\.md|openwiki/|\.github/|api/generated/|build-logic/|gradle/"
                        r"|gradlew|tools/|\.data/gamevals-binary/|\.data/gamevals/|build\.gradle\.kts$|settings\.gradle\.kts$|\.editorconfig$)")
@@ -41,7 +43,10 @@ GAMEVAL_TABLES = ("obj|npc|loc|seq|spotanim|component|interface|inv|enum|struct|
 KOTLIN = [
     (re.compile(rf'"(?:{GAMEVAL_TABLES})\.[^"\n]*\$'), "gameval symbol built from a template (list every full symbol)"),
     (re.compile(r"\brunClientScript\(\s*\d"), "runClientScript with a numeric id (use a clientscript gameval)"),
+    (re.compile(r"\bAttributeKey<\s*(?:Int|Long|Short|Byte|Boolean)\??\s*>"), "primitive AttributeKey (basic state goes in varbits/varps)"),
+    (re.compile(r"//\s*(?:shortcut|ponytail):", re.I), "shortcut:/ponytail: comment (use TODO: or UNVERIFIED:)"),
 ]
+QUEST_KEY = re.compile(r'"(quest_[a-z0-9_]+)"')
 SYMBOL_ALIAS = re.compile(r"\bva[lr]\s+(\w+)\s*(?::\s*String\??\s*)?=\s*[^\n]*(?:\binternalName|getReverseMapping\([^)\n]*\))\s*$", re.M)
 UNPREFIXED_COMPARE = "internalName compared with an unprefixed symbol (always obj./npc./...; use isType)"
 
@@ -78,6 +83,55 @@ def comment_url_lines(text):
             for u in re.finditer(r"https?://", m.group())}
 
 
+def long_body_lines(messages):
+    """Commit body lines over 72 chars (AGENTS.md "Commits"), outside URLs, indented and fenced blocks.
+    messages: `git log --format=%B%x00` output.
+
+    >>> long_body_lines("Fix\\n\\n" + "x" * 73 + "\\n    " + "y" * 80 + "\\nsee https://" + "z" * 80 + "\\n\\0")
+    1
+    >>> long_body_lines("Fix " + "s" * 80 + "\\n\\n```\\n" + "c" * 80 + "\\n```\\n" + "w" * 72 + "\\n\\0")
+    0
+    """
+    n = 0
+    for msg in messages.split("\0"):
+        fenced = False
+        for line in msg.strip("\n").split("\n")[2:]:
+            if line.startswith("```"):
+                fenced = not fenced
+            elif not fenced and len(line) > 72 and not line.startswith(("    ", "\t")) and "://" not in line:
+                n += 1
+    return n
+
+
+def dbrow_names(path):
+    """dbrow names in a gamevals.dat snapshot: u32 tables, each u16-length name, u32 count, u16-length `name=id` entries."""
+    import struct
+    d, p, names = open(path, "rb").read(), 4, set()
+    for _ in range(struct.unpack_from(">I", d)[0]):
+        (n,) = struct.unpack_from(">H", d, p)
+        table = d[p + 2:p + 2 + n].decode()
+        p += 2 + n
+        (count,) = struct.unpack_from(">I", d, p)
+        p += 4
+        for _ in range(count):
+            (n,) = struct.unpack_from(">H", d, p)
+            if table == "dbrow":
+                names.add(d[p + 2:p + 2 + n].decode().split("=", 1)[0])
+            p += 2 + n
+    return names
+
+
+def bad_quest_keys(added, dbrows):
+    """Quest keys (`"quest_x"`, the dbrow name QuestRequirements and drop tables take) that are no dbrow: they never match.
+    dbtable column and AttributeKey names share the prefix and are skipped.
+
+    >>> bad_quest_keys('hasCompleted("quest_observatoryquest")\\nquest = "quest_observatory"\\ncolumn("quest_req", X)\\nAttributeKey<Int>("quest_x")', {"quest_observatory"})
+    ['quest_observatoryquest']
+    """
+    return sorted({k for line in added.splitlines() if "column(" not in line and "AttributeKey" not in line
+                   for k in QUEST_KEY.findall(line) if k not in dbrows})
+
+
 def added_line_numbers(repo, base, sha, path):
     return {n for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", git(repo, "diff", "-U0", base, sha, "--", path), re.M)
             for n in range(int(m[1]), int(m[1]) + int(m[2] or 1))}
@@ -91,6 +145,8 @@ def text_fails(where, text, prose):
     rules = PRIVATE + ([ISSUE_REF] if prose else [])
     # Only the rule and the place: the log is public, the matched text may be what must stay private.
     fails = [f"{what} in {where}" for pat, what in rules if pat.search(text)]
+    if RUN_ID.search(MEDIA_URL.sub("", text)):
+        fails.append(f"autopilot run id in {where}")
     if prose and any(not MEDIA_URL.fullmatch(a or b) for a, b in IMAGE_URL.findall(text)):
         fails.append(f"image not uploaded with media-upload (fork release media-*) in {where}")
     return fails
@@ -110,8 +166,13 @@ def review(repo, tag):
     base = git(repo, "merge-base", sha, "origin/main").strip()
     added = "\n".join(l[1:] for l in git(repo, "diff", base, sha).splitlines() if l.startswith("+") and not l.startswith("+++"))
     added_kt = "\n".join(l[1:] for l in git(repo, "diff", base, sha, "--", "*.kt").splitlines() if l.startswith("+") and not l.startswith("+++"))
-    fails = text_fails("tag text", msg, True) + text_fails("commit messages", git(repo, "log", "--format=%B", f"{base}..{sha}"), True) \
+    messages = git(repo, "log", "--format=%B%x00", f"{base}..{sha}")
+    fails = text_fails("tag text", msg, True) + text_fails("commit messages", messages, True) \
         + text_fails("added lines", added, False) + [f"{what} in added Kotlin" for pat, what in KOTLIN if pat.search(added_kt)]
+    if long := long_body_lines(messages):
+        fails.append(f"{long} commit body line(s) over 72 chars")
+    if md := git(repo, "diff", "--name-only", "--diff-filter=A", base, sha, "--", "content/*.md").split():
+        fails.append("Markdown file in a content module: " + ", ".join(md[:3]))
     if any(comment_url_lines(git(repo, "show", f"{sha}:{p}")) & added_line_numbers(repo, base, sha, p)
            for p in git(repo, "diff", "--name-only", "--diff-filter=AM", base, sha, "--", "*.kt").splitlines()):
         fails.append(f"{COMMENT_URL} in added Kotlin")
@@ -123,6 +184,14 @@ def review(repo, tag):
     if base == sha:
         fails.append("no commits on top of upstream main")
     return fails
+
+
+def quest_key_fails(repo, dat):
+    """Unknown quest keys on the checked-out commit's added lines, for the checks job (it has the gameval snapshot)."""
+    base = git(repo, "merge-base", "HEAD", "origin/main").strip()
+    added = "\n".join(l[1:] for l in git(repo, "diff", base, "HEAD", "--", "*.kt", "*.kts", "*.toml").splitlines()
+                      if l.startswith("+") and not l.startswith("+++"))
+    return bad_quest_keys(added, dbrow_names(dat))
 
 
 def remote_tags(prefixes):
@@ -310,5 +379,7 @@ if __name__ == "__main__":
         sys.exit(1 if fails else 0)
     elif cmd == "failed-tests" and len(sys.argv) == 3:
         print(json.dumps(failed_tests(sys.argv[2])))
+    elif cmd == "quest-keys" and len(sys.argv) == 4:
+        print(",".join(quest_key_fails(sys.argv[2], sys.argv[3])))
     else:
         sys.exit(__doc__)

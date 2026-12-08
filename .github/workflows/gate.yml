@@ -76,6 +76,8 @@ jobs:
       format: ${{ steps.format.outcome }}
       gameval-conflicts: ${{ steps.conflicts.outcome }}
       gamevals: ${{ steps.gamevals.outcome }}
+      # Unknown keys when there are any, else the step's outcome (failure when the snapshot is missing).
+      quest-keys: ${{ steps.questkeys.outputs.bad && format('unknown {0}', steps.questkeys.outputs.bad) || steps.questkeys.outcome }}
       assemble: ${{ steps.assemble.outcome }}
       tests: ${{ steps.tests.outcome }}
       failed-tests: ${{ steps.tests.outputs.failed }}
@@ -131,6 +133,15 @@ jobs:
         continue-on-error: true
         working-directory: src
         run: ./gradlew :or-cache:checkGamevals -PfailOnMissing "-PbaseGamevalsDir=$RUNNER_TEMP/osrs-gamevals" --console=plain
+
+      - name: quest keys
+        id: questkeys
+        continue-on-error: true
+        working-directory: src
+        # The gate's own code reads the branch's diff and upstream's dbrow names; nothing from the branch runs.
+        run: |
+          bad=$(python3 ../gate/gate.py quest-keys . "$RUNNER_TEMP/osrs-gamevals/gamevals.dat")
+          echo "bad=$bad" >> "$GITHUB_OUTPUT"
 
       - name: assemble
         id: assemble

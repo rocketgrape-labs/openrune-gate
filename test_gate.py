@@ -103,6 +103,26 @@ class Review(unittest.TestCase):
             self.assertEqual(self.tag(f"Fix\n\n{ok}\n{bad}", f"ready/bad{i}"),
                              ["image not uploaded with media-upload (fork release media-*) in tag text"], bad)
 
+    def test_run_ids_rejected_outside_media_urls(self):
+        self.commit("content/b.kt", "fun b() = 2\n", "Fix")
+        self.assertEqual(self.tag("Fix\n\nEvidence reused from builder run `20261208T113042Z`."), ["autopilot run id in tag text"])
+        url = "https://github.com/eaglepurerocketgrape/openrune-upstream/releases/download/media-x/shot-20261208T113042Z.png"
+        self.assertEqual(self.tag(f"Fix\n\n![shop]({url})", "ready/m"), [])
+
+    def test_attribute_keys_shortcut_tags_and_content_markdown(self):
+        self.commit("content/m/README.md", "x\n", "Add notes")
+        self.commit("content/b.kt", 'val k = AttributeKey<Int>("poison_until")\nval o = AttributeKey<Npc>("target")\n'
+                    "fun b() = 2 // shortcut: no cap, add one later\n", "Fix")
+        self.assertEqual(self.tag("Fix"), ["primitive AttributeKey (basic state goes in varbits/varps) in added Kotlin",
+                                           "shortcut:/ponytail: comment (use TODO: or UNVERIFIED:) in added Kotlin",
+                                           "Markdown file in a content module: content/m/README.md"])
+
+    def test_commit_body_wrapped_at_72(self):
+        self.commit("content/b.kt", "fun b() = 2\n", "Fix\n\n" + "w" * 72 + "\nhttps://oldschool.runescape.wiki/w/" + "x" * 60)
+        self.assertEqual(self.tag("Fix"), [])
+        self.commit("content/c.kt", "fun c() = 2\n", "Fix c\n\n" + "w" * 73)
+        self.assertEqual(self.tag("Fix", "ready/long"), ["1 commit body line(s) over 72 chars"])
+
 
 class CheckFails(unittest.TestCase):
     OK = {"format": "success", "gameval-conflicts": "success", "gamevals": "success", "assemble": "success", "boot": "success"}
