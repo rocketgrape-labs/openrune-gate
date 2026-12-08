@@ -179,10 +179,29 @@ def check_fails(outcomes, baseline):
         if not failed:
             fails.append("tests failure (no test results)")
         elif baseline is None:
-            fails.append("tests failure; no baseline to compare with")
+            fails.append(NO_BASELINE)
         elif new := sorted(set(failed) - set(baseline)):
             fails.append("new failing tests: " + ", ".join(new[:3]) + (f" (+{len(new) - 3})" if len(new) > 3 else ""))
     return fails
+
+
+NO_BASELINE = "tests failure; no baseline to compare with"
+
+
+def unfinished_job(outcomes, checks):
+    """The job that died without a verdict, so one retry can give one: none of the checks job's outcomes, or
+    failing tests as the only problem with no baseline to tell the branch's failures from upstream's.
+
+    >>> unfinished_job({}, ["format missing"])
+    'checks'
+    >>> unfinished_job({"tests": "failure"}, [NO_BASELINE])
+    'baseline'
+    >>> unfinished_job({"tests": "failure", "format": "failure"}, ["format failure", NO_BASELINE])
+    >>> unfinished_job({"tests": "success"}, [])
+    """
+    if not outcomes:
+        return "checks"
+    return "baseline" if checks == [NO_BASELINE] else None
 
 
 def status(sha, context, ok, description, url):
@@ -216,14 +235,15 @@ def publish():
             outcomes = json.loads(os.environ.get("CHECKS") or "{}")
             base = json.loads(os.environ.get("BASELINE_FAILED") or "null") if os.environ.get("BASELINE_RESULT") == "success" else None
             fails = review(repo, tag)
-            # No outcomes: the checks job died (runner lost, 60 min timeout). Retry once; the marker has its own
-            # context so the reviewer and precheck, which read gate/<tag> only, keep waiting.
+            checks = check_fails(outcomes, base)
+            # A job died (runner lost, 60 min timeout). Retry once; the marker has its own context so the reviewer
+            # and precheck, which read gate/<tag> only, keep waiting.
             retried = any(s["context"] == f"gate/retry/{tag}" for s in json.loads(gh("api", f"repos/{FORK}/commits/{sha}/statuses")))
-            if not outcomes and not fails and not retried:
-                status(sha, f"retry/{tag}", False, "checks did not finish; retrying once", run_url)
-                print(f"{tag} {sha[:9]}: checks did not finish; left for one retry")
+            if (job := unfinished_job(outcomes, checks)) and not fails and not retried:
+                status(sha, f"retry/{tag}", False, f"{job} did not finish; retrying once", run_url)
+                print(f"{tag} {sha[:9]}: {job} did not finish; left for one retry")
                 return
-            fails += check_fails(outcomes, base)
+            fails += checks
             if not outcomes:
                 fails.append("checks did not finish" + (" twice (runner lost or 60 min timeout: memory or a hanging test?)" if retried else ""))
             elif os.environ.get("CHECKS_RESULT") != "success":
