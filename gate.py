@@ -351,17 +351,33 @@ def comment(repo, name, run_url):
     print(f"{name}: {'; '.join(fails) or 'posted'}")
 
 
+def replaced_prs(body):
+    """Upstream PR numbers on the body's `Replaces:` line (a stack that supersedes our single PRs)."""
+    line = next((l for l in body.splitlines() if l.startswith("Replaces:")), "")
+    return re.findall(rf"https://github\.com/{re.escape(UPSTREAM)}/pull/(\d+)", line)
+
+
 def open_or_update(repo, tag, sha, env):
-    """Point pr/<slug> at the commit; open the upstream PR from it, or post the tag body as a reply on the open one."""
+    """Point pr/<slug> at the commit; open the upstream PR from it, or post the tag body as a reply on the open one.
+    A new PR closes the open PRs of ours its body's `Replaces:` line lists (they were stacked into it)."""
     slug = tag.removeprefix("ready/")
     git(repo, "push", "-q", "--force", PUSH_URL, f"{sha}:refs/heads/pr/{slug}", env=env)
     title, _, body = tag_message(repo, tag).partition("\n")
     body = body.strip()
-    head = f"{FORK.split('/')[0]}:pr/{slug}"
+    owner = FORK.split("/")[0]
+    head = f"{owner}:pr/{slug}"
     found = json.loads(gh("pr", "list", "-R", UPSTREAM, "--head", f"pr/{slug}", "--state", "open", "--json", "number,url,headRepositoryOwner"))
-    found = [p for p in found if p["headRepositoryOwner"]["login"] == FORK.split("/")[0]]
+    found = [p for p in found if p["headRepositoryOwner"]["login"] == owner]
     if not found:
-        return gh("pr", "create", "-R", UPSTREAM, "--base", "main", "--head", head, "--title", title.strip(), "--body-file", "-", body=body).strip()
+        url = gh("pr", "create", "-R", UPSTREAM, "--base", "main", "--head", head, "--title", title.strip(), "--body-file", "-", body=body).strip()
+        for n in replaced_prs(body):
+            try:
+                old = json.loads(gh("pr", "view", n, "-R", UPSTREAM, "--json", "state,headRepositoryOwner"))
+                if old["state"] == "OPEN" and old["headRepositoryOwner"]["login"] == owner:
+                    gh("pr", "close", n, "-R", UPSTREAM, "--comment", f"Stacked into {url} to save CI runs.")
+            except subprocess.CalledProcessError as e:  # the stack is published; a PR left open is closed by hand
+                print(f"closing replaced PR {n} failed: {(e.stderr or '').strip()[:80]}")
+        return url
     if body:
         gh("pr", "comment", str(found[0]["number"]), "-R", UPSTREAM, "--body-file", "-", body=body)
     return found[0]["url"]

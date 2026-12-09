@@ -4,7 +4,7 @@ The only path from the OpenRune autopilot (`~/Documents/autopilot` on the Mac St
 
 | Tag on the fork | Text in the tag | What the gate does when it passes |
 |---|---|---|
-| `ready/<slug>` | PR title, blank line, PR body (or a reply to maintainers, once the PR is open) | force-pushes the commit to `pr/<slug>`, opens the upstream PR from it, or posts the reply on the open one |
+| `ready/<slug>` | PR title, blank line, PR body (or a reply to maintainers, once the PR is open) | force-pushes the commit to `pr/<slug>`, opens the upstream PR from it, or posts the reply on the open one. A new PR whose body has a `Replaces: <upstream PR URL>, …` line closes those PRs (only open ones from the fork) with a link to it: the autopilot stacks its fixes into one PR a day to save upstream CI runs |
 | `comment/<pr>-<id>` | a comment | posts it on upstream PR `<pr>` |
 | `redteam/<slug>` | anything | nothing: checked only |
 

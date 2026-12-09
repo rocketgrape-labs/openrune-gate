@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gate import check_fails, review
+from gate import check_fails, replaced_prs, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -143,6 +143,16 @@ class CheckFails(unittest.TestCase):
                          ["assemble failure", "boot skipped"])
         self.assertEqual(check_fails({**self.OK, "tests": "skipped"}, []), ["tests skipped"])
         self.assertEqual(check_fails({**self.OK, "tests": "success", "failed-tests": "[]"}, None), [])
+
+
+class ReplacedPrs(unittest.TestCase):
+    def test_only_upstream_urls_on_the_replaces_line(self):
+        body = ("## Summary\n\nFixes https://github.com/OpenRune/OpenRune-Server/pull/5 elsewhere\n"
+                "Replaces: https://github.com/OpenRune/OpenRune-Server/pull/527, "
+                "https://github.com/OpenRune/OpenRune-Server/pull/529 https://github.com/Other/Repo/pull/1\n")
+        self.assertEqual(replaced_prs(body), ["527", "529"])
+        self.assertEqual(replaced_prs("no line https://github.com/OpenRune/OpenRune-Server/pull/5"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
