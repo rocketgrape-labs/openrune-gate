@@ -109,6 +109,11 @@ class Review(unittest.TestCase):
         url = "https://github.com/eaglepurerocketgrape/openrune-upstream/releases/download/media-x/shot-20261208T113042Z.png"
         self.assertEqual(self.tag(f"Fix\n\n![shop]({url})", "ready/m"), [])
 
+    def test_added_line_starting_with_plus_plus_is_still_checked(self):
+        self.commit("content/b.kt", "fun b() = 2\n", "Fix")
+        self.commit("notes.md", "++ Rare-drop roll order checked against 20990101T000000-abcdef0@1.\n", "Notes")
+        self.assertEqual(self.tag("Fix", "ready/pp"), ["recording id in added lines"])
+
     def test_attribute_keys_shortcut_tags_and_content_markdown(self):
         self.commit("content/m/README.md", "x\n", "Add notes")
         self.commit("content/b.kt", 'val k = AttributeKey<Int>("poison_until")\nval o = AttributeKey<Npc>("target")\n'

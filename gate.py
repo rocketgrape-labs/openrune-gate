@@ -141,6 +141,11 @@ def git(repo, *args, env=None):
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True, env=env).stdout
 
 
+def added_text(repo, *diff_args):
+    """Added lines of `git diff`, read via the new-line indicator: a line starting with `++` would print as `+++` and look like a file header (git >= 2.25)."""
+    return "\n".join(l[1:] for l in git(repo, "diff", "--output-indicator-new=>", *diff_args).splitlines() if l.startswith(">"))
+
+
 def text_fails(where, text, prose):
     rules = PRIVATE + ([ISSUE_REF] if prose else [])
     # Only the rule and the place: the log is public, the matched text may be what must stay private.
@@ -164,8 +169,8 @@ def review(repo, tag):
         return ["tag is not annotated (no text)"]
     sha = git(repo, "rev-parse", f"refs/tags/{tag}^{{commit}}").strip()
     base = git(repo, "merge-base", sha, "origin/main").strip()
-    added = "\n".join(l[1:] for l in git(repo, "diff", base, sha).splitlines() if l.startswith("+") and not l.startswith("+++"))
-    added_kt = "\n".join(l[1:] for l in git(repo, "diff", base, sha, "--", "*.kt").splitlines() if l.startswith("+") and not l.startswith("+++"))
+    added = added_text(repo, base, sha)
+    added_kt = added_text(repo, base, sha, "--", "*.kt")
     messages = git(repo, "log", "--format=%B%x00", f"{base}..{sha}")
     fails = text_fails("tag text", msg, True) + text_fails("commit messages", messages, True) \
         + text_fails("added lines", added, False) + [f"{what} in added Kotlin" for pat, what in KOTLIN if pat.search(added_kt)]
@@ -189,8 +194,7 @@ def review(repo, tag):
 def quest_key_fails(repo, dat):
     """Unknown quest keys on the checked-out commit's added lines, for the checks job (it has the gameval snapshot)."""
     base = git(repo, "merge-base", "HEAD", "origin/main").strip()
-    added = "\n".join(l[1:] for l in git(repo, "diff", base, "HEAD", "--", "*.kt", "*.kts", "*.toml").splitlines()
-                      if l.startswith("+") and not l.startswith("+++"))
+    added = added_text(repo, base, "HEAD", "--", "*.kt", "*.kts", "*.toml")
     return bad_quest_keys(added, dbrow_names(dat))
 
 
