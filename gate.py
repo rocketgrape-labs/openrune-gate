@@ -359,15 +359,19 @@ def replaced_prs(body):
 
 def open_or_update(repo, tag, sha, env):
     """Point pr/<slug> at the commit; open the upstream PR from it, or post the tag body as a reply on the open one.
-    A new PR closes the open PRs of ours its body's `Replaces:` line lists (they were stacked into it)."""
+    A new PR closes the open PRs of ours its body's `Replaces:` line lists (they were stacked into it).
+    An open PR's branch is never force-pushed: maintainers may push to it ("Allow edits by maintainers")."""
     slug = tag.removeprefix("ready/")
-    git(repo, "push", "-q", "--force", PUSH_URL, f"{sha}:refs/heads/pr/{slug}", env=env)
-    title, _, body = tag_message(repo, tag).partition("\n")
-    body = body.strip()
     owner = FORK.split("/")[0]
     head = f"{owner}:pr/{slug}"
     found = json.loads(gh("pr", "list", "-R", UPSTREAM, "--head", f"pr/{slug}", "--state", "open", "--json", "number,url,headRepositoryOwner"))
     found = [p for p in found if p["headRepositoryOwner"]["login"] == owner]
+    try:
+        git(repo, "push", "-q", *([] if found else ["--force"]), PUSH_URL, f"{sha}:refs/heads/pr/{slug}", env=env)
+    except subprocess.CalledProcessError as e:
+        raise subprocess.CalledProcessError(e.returncode, e.cmd, stderr=f"pr/{slug} moved (maintainer commits?): merge it in") from e
+    title, _, body = tag_message(repo, tag).partition("\n")
+    body = body.strip()
     if not found:
         url = gh("pr", "create", "-R", UPSTREAM, "--base", "main", "--head", head, "--title", title.strip(), "--body-file", "-", body=body).strip()
         for n in replaced_prs(body):

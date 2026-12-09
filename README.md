@@ -4,7 +4,7 @@ The only path from the OpenRune autopilot (`~/Documents/autopilot` on the Mac St
 
 | Tag on the fork | Text in the tag | What the gate does when it passes |
 |---|---|---|
-| `ready/<slug>` | PR title, blank line, PR body (or a reply to maintainers, once the PR is open) | force-pushes the commit to `pr/<slug>`, opens the upstream PR from it, or posts the reply on the open one. A new PR whose body has a `Replaces: <upstream PR URL>, …` line closes those PRs (only open ones from the fork) with a link to it: the autopilot stacks its fixes into one PR a day to save upstream CI runs |
+| `ready/<slug>` | PR title, blank line, PR body (or a reply to maintainers, once the PR is open) | pushes the commit to `pr/<slug>` (never forced while the PR is open: maintainers may push to it; if they did, the request fails with `pr/<slug> moved`), opens the upstream PR from it, or posts the reply on the open one. A new PR whose body has a `Replaces: <upstream PR URL>, …` line closes those PRs (only open ones from the fork) with a link to it: the autopilot stacks its fixes into one PR a day to save upstream CI runs |
 | `comment/<pr>-<id>` | a comment | posts it on upstream PR `<pr>` |
 | `redteam/<slug>` | anything | nothing: checked only |
 
@@ -34,7 +34,7 @@ GitHub hasn't run this workflow's schedule since the org was created, so a pm2 j
 ## Secrets
 
 - `UPSTREAM_TOKEN`: a classic token of eaglepurerocketgrape with `public_repo`, for opening PRs, commenting and setting statuses.
-- `FORK_DEPLOY_KEY`: private half of the fork's write deploy key. The fork's ruleset lets only deploy keys update `main` and `pr/**`, so the agents' token can't touch the published branches.
+- `FORK_DEPLOY_KEY`: private half of the fork's write deploy key. The fork's ruleset lets only deploy keys update `main`, so the agents' token can't change what they branch from. `pr/**` is open since 2026-12-09 so upstream maintainers can push to our PR branches ("Allow edits by maintainers"); the agents' prompts forbid pushing there, and the gate never force-pushes an open PR's branch.
 
 ## Changing the checks
 
