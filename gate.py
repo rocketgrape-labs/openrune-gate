@@ -298,6 +298,9 @@ def publish():
             delete_tag(repo, name, env)
 
         if tag:
+            if tag not in git(repo, "tag", "--list", tag).split():
+                print(f"{tag} was withdrawn since the checks ran")
+                return
             if git(repo, "rev-parse", f"refs/tags/{tag}^{{commit}}").strip() != sha:
                 print(f"{tag} moved since the checks ran; the next run checks it")
                 return
