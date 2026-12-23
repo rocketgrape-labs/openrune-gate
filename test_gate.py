@@ -156,10 +156,16 @@ class Review(unittest.TestCase):
                          ["new TSV gameplay table in a content module (use cache pack enums or dbtables): content/m/src/main/resources/m/hazards.tsv"])
 
     def test_commit_body_wrapped_at_72(self):
-        self.commit("content/b.kt", "fun b() = 2\n", "Fix\n\n" + "w" * 72 + "\nhttps://oldschool.runescape.wiki/w/" + "x" * 60)
+        trailer = "Co-authored-by: Alex Perrin <44126061+AlexPerrin@users.noreply.github.com>"
+        self.commit("content/b.kt", "fun b() = 2\n", "Fix\n\n" + "w" * 72 + "\nhttps://oldschool.runescape.wiki/w/" + "x" * 60
+                    + "\n" + trailer + "\n" + trailer.swapcase())
         self.assertEqual(self.tag("Fix"), [])
         self.commit("content/c.kt", "fun c() = 2\n", "Fix c\n\n" + "w" * 73)
         self.assertEqual(self.tag("Fix", "ready/long"), ["1 commit body line(s) over 72 chars"])
+
+    def test_long_coauthor_trailers_keep_private_text_and_path_checks(self):
+        self.commit("AGENTS.md", "x\n", "Fix\n\nCo-authored-by: openrune-custom <" + "x" * 50 + "@example.org>")
+        self.assertEqual(self.tag("Fix"), ["private queue repo name in commit messages", "protected paths: AGENTS.md"])
 
 
 class CheckFails(unittest.TestCase):

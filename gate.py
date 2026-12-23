@@ -118,13 +118,22 @@ def comment_url_lines(text):
 
 
 def long_body_lines(messages):
-    """Commit body lines over 72 chars (AGENTS.md "Commits"), outside URLs, indented and fenced blocks.
+    """Commit body lines over 72 chars, except URLs, indented/fenced blocks and valid co-author trailers.
     messages: `git log --format=%B%x00` output.
 
     >>> long_body_lines("Fix\\n\\n" + "x" * 73 + "\\n    " + "y" * 80 + "\\nsee https://" + "z" * 80 + "\\n\\0")
     1
     >>> long_body_lines("Fix " + "s" * 80 + "\\n\\n```\\n" + "c" * 80 + "\\n```\\n" + "w" * 72 + "\\n\\0")
     0
+    >>> trailer = "Co-authored-by: Alex Perrin <44126061+AlexPerrin@users.noreply.github.com>"
+    >>> len(trailer), long_body_lines("Fix\\n\\n" + trailer + "\\n\\0")
+    (74, 0)
+    >>> long_body_lines("Fix\\n\\n" + trailer.swapcase() + "\\n\\0")
+    0
+    >>> malformed = [trailer.replace("<", ""), trailer.replace("@", " "), trailer.replace("@", "@@"),
+    ...              trailer.replace("Alex Perrin", " " * 11), trailer + " extra"]
+    >>> [long_body_lines("Fix\\n\\n" + line + "\\n\\0") for line in malformed]
+    [1, 1, 1, 1, 1]
     """
     n = 0
     for msg in messages.split("\0"):
@@ -133,7 +142,8 @@ def long_body_lines(messages):
             if line.startswith("```"):
                 fenced = not fenced
             elif not fenced and len(line) > 72 and not line.startswith(("    ", "\t")) and "://" not in line:
-                n += 1
+                if not re.fullmatch(r"Co-authored-by: [^\s<>][^<>]* <[^\s<>@]+@[^\s<>@]+>", line, re.I):
+                    n += 1
     return n
 
 
