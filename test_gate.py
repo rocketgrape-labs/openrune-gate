@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from gate import OUTAGE_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, fixed, issue, open_or_update, pick, publish, replaced_prs, reverse_lookup_added, review
+import gate
+from gate import CACHE_BOX_FAIL, OUTAGE_FAIL, WIKI_FAIL, UPSTREAM, check_fails, dependency_outage, failed_tasks, fixed, issue, open_or_update, pick, publish, replaced_prs, reverse_lookup_added, review
 
 ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin:/opt/homebrew/bin"}
 
@@ -34,7 +35,7 @@ class Review(unittest.TestCase):
         self.git("commit", "-q", "-m", msg)
 
     def tag(self, text, name="ready/x"):
-        self.git("tag", "-a", name, "-m", text)
+        self.git("tag", "-a", "--cleanup=verbatim", name, "-m", text)  # keep "## " headings
         return review(self.repo, name)
 
     def test_clean_change_passes(self):
@@ -242,6 +243,46 @@ class Review(unittest.TestCase):
         self.commit(pack, item, "Same overlay again")
         self.assertEqual(self.tag("Fix", "ready/bad"),
                          [f"duplicate item overlay (the packer keeps only the last): obj.dart in .data/raw-cache/server/items.toml, {pack}"])
+
+    def test_base_scan_runs_once_and_only_for_duplicates(self):
+        item = '[[item]]\nid = "obj.dart"\n'
+        pack = "content/o/pack/src/main/resources/pack/configs/dart.toml"
+        self.commit(".data/raw-cache/server/items.toml", item, "Base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit("content/x.kt", "fun x() = 1\n", "Unique")
+        with patch("gate.duplicate_items", wraps=gate.duplicate_items) as scan:
+            self.assertEqual(self.tag("Fix", "ready/ok"), [])
+            self.assertEqual(scan.call_count, 1)  # tagged commit only; base skipped
+            self.commit(pack, item, "Dup one")
+            self.commit("content/o/pack/src/main/resources/pack/configs/b.toml", '[[item]]\nid = "obj.b"\n', "Dup two")
+            self.commit("content/o/pack/src/main/resources/pack/configs/c.toml", '[[item]]\nid = "obj.b"\n', "Dup three")
+            scan.reset_mock()
+            self.assertEqual(len(self.tag("Fix", "ready/bad")), 1)
+            self.assertEqual(scan.call_count, 2)  # once per tree, not once per duplicate id
+
+    def test_wiki_source_in_summary_must_be_in_a_commit_body(self):
+        wiki = "https://oldschool.runescape.wiki/w/Cow"
+        tag = f"Fix\n\n## Summary\n\nRates per {wiki}#Drops.\n\n## Type of change\n\n- [x] Bug fix\n"
+        self.commit("content/b.kt", "fun b() = 2\n", "Loot\n\nSource: " + wiki + "/")
+        self.assertEqual(self.tag(tag, "ready/ok"), [])
+        self.commit("content/c.kt", "fun c() = 2\n", "Other\n\nSource: https://oldschool.runescape.wiki/w/Hen")
+        self.git("reset", "-q", "--hard", "HEAD~2")
+        self.commit("content/c.kt", "fun c() = 2\n", "No source")
+        self.assertEqual(self.tag(tag, "ready/bad"), [WIKI_FAIL])
+        self.assertEqual(self.tag("Fix\n\n## Summary\n\nNo link.\n", "ready/none"), [])
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.commit("content/p/pack/src/main/resources/pack/configs/c.toml", "a = 1\n", "Data")
+        self.assertEqual(self.tag(tag.replace("[x] Bug fix", "[x] Cache / gamevals / pack data"), "ready/cache"), [])
+
+    def test_pack_toml_needs_the_cache_box(self):
+        self.commit("content/g/src/main/resources/gamevals.toml", "a = 1\n", "Gameval")
+        draft = "Fix\n\n## Summary\n\nx\n\n## Type of change\n\n- [x] Bug fix\n- [ ] Cache / gamevals / pack data\n"
+        self.assertEqual(self.tag(draft, "ready/bad"), [CACHE_BOX_FAIL])
+        self.assertEqual(self.tag(draft.replace("[ ] Cache", "[x] Cache"), "ready/ok"), [])
+        self.assertEqual(self.tag("Reply text", "ready/reply"), [])  # a reply has no template
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.commit("content/b.kt", "fun b() = 2\n", "Code only")
+        self.assertEqual(self.tag(draft, "ready/code"), [])
 
     def test_commit_body_wrapped_at_72(self):
         trailer = "Co-authored-by: Alex Perrin <44126061+AlexPerrin@users.noreply.github.com>"

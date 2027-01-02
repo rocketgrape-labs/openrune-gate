@@ -200,6 +200,27 @@ def bad_quest_keys(added, dbrows):
                    for k in QUEST_KEY.findall(line) if k not in dbrows})
 
 
+WIKI_URL = re.compile(r"https?://oldschool\.runescape\.wiki/[^\s)>\]\"'`<]+")
+CACHE_PATH = re.compile(r"\.toml$|^\.data/|\.md$")
+PACK_TOML = re.compile(r"(^|/)gamevals\.toml$|/pack/src/main/resources/pack/.+\.toml$")
+CACHE_BOX = re.compile(r"^\s*[-*]\s*\[[xX]\]\s*Cache / gamevals / pack data", re.M)
+WIKI_FAIL = "PR Summary cites a wiki source that no commit body cites (sources go in the commit messages)"
+CACHE_BOX_FAIL = "pack or gamevals TOML changed but the Cache / gamevals / pack data box is not checked"
+
+
+def section(text, name):
+    """Body of the `## name` heading in a PR draft, or None."""
+    m = re.search(rf"^##[ \t]+{name}[ \t]*$\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m and m[1]
+
+
+def wiki_urls(text):
+    """>>> sorted(wiki_urls("a https://oldschool.runescape.wiki/w/Cow#Drops, https://oldschool.runescape.wiki/w/Cow/."))
+    ['https://oldschool.runescape.wiki/w/Cow']
+    """
+    return {u.split("#")[0].rstrip("/.,;:") for u in WIKI_URL.findall(text)}
+
+
 def duplicate_items(repo, rev):
     """{item id: paths defining it} for ids with more than one server [[item]] overlay at `rev`."""
     defs = {}
@@ -322,7 +343,20 @@ def review(repo, tag):
     if any(reverse_lookup_added(git(repo, "show", f"{sha}:{p}"), added_text(repo, base, sha, "--", p))
            for p in git(repo, "diff", "--name-only", "--no-renames", "--diff-filter=AM", base, sha, *CONTENT_MAIN_KT).splitlines()):
         fails.append(f"{RSCM_REVERSE_FAIL} in added Kotlin")
-    if new := {i: ps for i, ps in duplicate_items(repo, sha).items() if i not in duplicate_items(repo, base)}:
+    # Reply requests carry no template sections, so these two checks skip them.
+    changed = git(repo, "diff", "--name-only", "--no-renames", base, sha).splitlines()
+    if (types := section(msg, "Type of change")) is not None and not CACHE_BOX.search(types) and any(PACK_TOML.search(p) for p in changed):
+        fails.append(CACHE_BOX_FAIL)
+    cited = wiki_urls(section(msg, "Summary") or "")
+    if cited and not cited & wiki_urls(messages) and not all(CACHE_PATH.search(p) for p in changed):
+        fails.append(WIKI_FAIL)
+    # Scan the base tree only for ids the tagged commit duplicates (it is slow on a big tree).
+    if dup := duplicate_items(repo, sha):
+        known = duplicate_items(repo, base)
+        new = {i: ps for i, ps in dup.items() if i not in known}
+    else:
+        new = {}
+    if new:
         fails.append("duplicate item overlay (the packer keeps only the last): "
                      + "; ".join(f"{i} in {', '.join(ps)}" for i, ps in list(new.items())[:3]))
     bad = [p for p in git(repo, "diff", "--name-only", "--no-renames", base, sha).splitlines() if PROTECTED.match(p)]
